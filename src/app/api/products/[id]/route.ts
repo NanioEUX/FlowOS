@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma"
 import { requireEstablishment } from "@/lib/require-auth"
 import { getRequestId, logger } from "@/lib/logger"
 import { pickUpdateData } from "@/lib/safe-update"
+import { validateImageUrl } from "@/lib/image-url"
+import { compressAndUploadImage } from "@/lib/image-upload"
 
 export const dynamic = "force-dynamic"
 
@@ -85,10 +87,13 @@ export async function PATCH(
 
       const file = formData.get("file") as File | null
       if (file && file.size > 0) {
-        const bytes = await file.arrayBuffer()
-        const base64 = Buffer.from(bytes).toString("base64")
-        const mime = file.type || "image/jpeg"
-        data.image = `data:${mime};base64,${base64}`
+        // U-1: o arquivo vai para o Storage (service role) — antes este ramo
+        // convertia o file em base64 e gravava `data:...` direto no banco
+        const uploaded = await compressAndUploadImage(file, user.establishmentId, getRequestId(req))
+        if (uploaded.error) {
+          return NextResponse.json({ error: uploaded.error }, { status: uploaded.status ?? 400 })
+        }
+        data.image = uploaded.url
       }
     } else {
       data = await req.json()
@@ -97,6 +102,15 @@ export async function PATCH(
     // F2-001: whitelist de escalares — o restante (id, establishmentId,
     // campos alheios e nested writes) nunca chega ao Prisma.
     const updateData = pickUpdateData(data, PRODUCT_PATCH_FIELDS)
+
+    // U-1: nenhum campo de imagem volta como data URL nem vem de host externo
+    if ("image" in updateData) {
+      const check = validateImageUrl(updateData.image)
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status })
+      }
+      updateData.image = check.value
+    }
 
     const product = await prisma.product.update({
       where: { id },

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { verifyAuth } from "@/lib/auth"
+import { validateImageUrl } from "@/lib/image-url"
 
 export const dynamic = "force-dynamic"
 
@@ -31,7 +32,14 @@ export async function PATCH(
     if (body.ctaTarget !== undefined) data.ctaTarget = body.ctaTarget || null
     if (body.gradientFrom !== undefined) data.gradientFrom = body.gradientFrom
     if (body.gradientTo !== undefined) data.gradientTo = body.gradientTo
-    if (body.image !== undefined) data.image = body.image || null
+    if (body.image !== undefined) {
+      // U-1: imagem só como URL do Storage (ou vazia) — data URL = 400
+      const check = validateImageUrl(body.image)
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status })
+      }
+      data.image = check.value
+    }
     if (body.order !== undefined) data.order = body.order
     if (body.active !== undefined) data.active = body.active
 

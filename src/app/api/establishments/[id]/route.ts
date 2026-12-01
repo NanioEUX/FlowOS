@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { verifyAuth } from "@/lib/auth"
 import { getRequestId, logger } from "@/lib/logger"
+import { validateImageUrl } from "@/lib/image-url"
 
 // Credenciais que nunca saem para roles sem permissão de config (F7B-006):
 // um JWT de kds/motoboy/atendente não baixa mais tokens/chaves/senhas.
@@ -103,6 +104,18 @@ export async function PATCH(
     const filtered: Record<string, any> = {}
     for (const key of SAFE_FIELDS) {
       if (key in body) filtered[key] = body[key]
+    }
+
+    // U-1: defesa — nenhum campo de imagem volta como data URL (base64 no
+    // banco) nem vém de host fora do Storage
+    for (const key of ["logo", "cover", "confirmationImage"] as const) {
+      if (key in filtered) {
+        const check = validateImageUrl(filtered[key])
+        if (!check.ok) {
+          return NextResponse.json({ error: check.error }, { status: check.status })
+        }
+        filtered[key] = check.value
+      }
     }
 
     const establishment = await prisma.establishment.update({

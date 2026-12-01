@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { requireEstablishment } from "@/lib/require-auth"
 import { getRequestId, logger } from "@/lib/logger"
+import { validateImageUrl } from "@/lib/image-url"
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
@@ -60,12 +61,17 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.type === "product") {
+      // U-1: imagem só como URL do Storage (ou vazia) — data URL = 400
+      const check = validateImageUrl(body.image)
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status })
+      }
       const product = await prisma.product.create({
         data: {
           name: body.name,
           description: body.description,
           price: body.price,
-          image: body.image,
+          image: check.value,
           badge: body.badge || null,
           sendToPrep: body.sendToPrep || false,
           availableOnline: body.availableOnline ?? true,

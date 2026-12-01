@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { requireEstablishment } from "@/lib/require-auth"
+import { validateImageUrl } from "@/lib/image-url"
 
 export const dynamic = "force-dynamic"
 
@@ -38,6 +39,12 @@ export async function POST(req: NextRequest) {
     const { error } = requireEstablishment(req, establishmentId)
     if (error) return error
 
+    // U-1: imagem só como URL do Storage (ou vazia) — data URL = 400
+    const imgCheck = validateImageUrl(image)
+    if (!imgCheck.ok) {
+      return NextResponse.json({ error: imgCheck.error }, { status: imgCheck.status })
+    }
+
     const maxOrder = await prisma.banner.findFirst({
       where: { establishmentId },
       orderBy: { order: "desc" },
@@ -53,7 +60,7 @@ export async function POST(req: NextRequest) {
         ctaTarget: ctaTarget || null,
         gradientFrom: gradientFrom || "from-blue-500",
         gradientTo: gradientTo || "to-purple-500",
-        image: image || null,
+        image: imgCheck.value,
         order: (maxOrder?.order ?? -1) + 1,
         establishmentId,
       },

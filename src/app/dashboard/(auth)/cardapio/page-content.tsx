@@ -13,6 +13,7 @@ import { IfoodCatalogWizard } from "@/components/ifood-catalog-wizard"
 import { formatCurrency } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { fetchAuth } from "@/lib/fetch-auth"
+import { uploadImageFile } from "@/lib/upload-client"
 import { useToast } from "@/components/toast"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { SearchableSelect } from "@/components/searchable-select"
@@ -693,16 +694,11 @@ export default function CardapioPage() {
     formData.append("availableWhatsapp", String(productForm.availableWhatsapp))
     formData.append("zoomEnabled", String(productForm.zoomEnabled))
 
-    // Handle image
-    if (productForm.image && productForm.image.startsWith("data:")) {
-      const parts = productForm.image.split(",")
-      const mime = parts[0].match(/:(.*?);/)?.[1] || "image/jpeg"
-      const bstr = atob(parts[1])
-      const arr = new Uint8Array(bstr.length)
-      for (let i = 0; i < bstr.length; i++) arr[i] = bstr.charCodeAt(i)
-      const blob = new Blob([arr], { type: mime })
-      formData.append("file", blob, "product.jpg")
-    } else if (!productForm.image) {
+    // Handle image — U-1: a imagem é a URL do Storage (guardada pelo upload via
+    // /api/upload); o data URL não é mais gerado aqui nem aceito pelo servidor
+    if (productForm.image) {
+      formData.append("image", productForm.image)
+    } else {
       formData.append("image", "null")
     }
 
@@ -1675,17 +1671,21 @@ export default function CardapioPage() {
     setSavingAppearance(true)
     setSavedAppearance(false)
     try {
+      // U-1: o servidor rejeita data URLs (400). Valores legados ainda gravados
+      // como base64 não são reenviados — permanecem até o usuário reenviar a
+      // imagem; campos vazios (Remover) continuam sendo enviados.
+      const skipLegacy = (v: string) => (v.startsWith("data:") ? undefined : v)
       const res = await fetchAuth(`/api/establishments/${establishmentId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          logo: form.logo,
-          cover: form.cover,
+          logo: skipLegacy(form.logo),
+          cover: skipLegacy(form.cover),
           instagramUrl: form.instagramUrl,
           pickupMessage: form.pickupMessage,
           deliveryMessage: form.deliveryMessage,
           confirmationTitle: form.confirmationTitle,
-          confirmationImage: form.confirmationImage,
+          confirmationImage: skipLegacy(form.confirmationImage),
           closedTitle: form.closedTitle,
           closedSub: form.closedSub,
         }),
@@ -2597,13 +2597,17 @@ export default function CardapioPage() {
                     type="file"
                     accept="image/*"
                     className="hidden"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0]
-                      if (file) {
-                        const reader = new FileReader()
-                        reader.onloadend = () => setForm({ ...form, logo: reader.result as string })
-                        reader.readAsDataURL(file)
+                      if (!file) return
+                      // U-1: envia o arquivo para /api/upload e guarda SÓ a URL
+                      // (antes FileReader → data: gravado em Establishment.logo)
+                      const up = await uploadImageFile(file)
+                      if ("error" in up) {
+                        toast(up.error, "error")
+                        return
                       }
+                      setForm({ ...form, logo: up.url })
                     }}
                   />
                 </label>
@@ -2660,28 +2664,17 @@ export default function CardapioPage() {
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
                         className="hidden"
-                        onChange={(e) => {
+                        onChange={async (e) => {
                           const file = e.target.files?.[0]
                           if (!file) return
-                          const reader = new FileReader()
-                          reader.onloadend = () => {
-                            const img = new window.Image()
-                            img.onload = () => {
-                              const MAX = 600
-                              let w = img.width, h = img.height
-                              if (w > MAX || h > MAX) {
-                                if (w > h) { h = Math.round(h * MAX / w); w = MAX }
-                                else { w = Math.round(w * MAX / h); h = MAX }
-                              }
-                              const canvas = document.createElement("canvas")
-                              canvas.width = w
-                              canvas.height = h
-                              canvas.getContext("2d")!.drawImage(img, 0, 0, w, h)
-                              setForm({ ...form, confirmationImage: canvas.toDataURL("image/jpeg", 0.7) })
-                            }
-                            img.src = reader.result as string
+                          // U-1: upload para o Storage (o servidor reencoda) —
+                          // antes canvas.toDataURL gravava base64 no banco
+                          const up = await uploadImageFile(file)
+                          if ("error" in up) {
+                            toast(up.error, "error")
+                            return
                           }
-                          reader.readAsDataURL(file)
+                          setForm({ ...form, confirmationImage: up.url })
                         }}
                       />
                     </label>
@@ -3274,29 +3267,17 @@ export default function CardapioPage() {
                             type="file"
                             accept="image/jpeg,image/png,image/webp"
                             className="hidden"
-                            onChange={(e) => {
+                            onChange={async (e) => {
                               const file = e.target.files?.[0]
                               if (!file) return
-                              const reader = new FileReader()
-                              reader.onloadend = () => {
-                                const img = new window.Image()
-                                img.onload = () => {
-                                  const MAX = 600
-                                  let w = img.width, h = img.height
-                                  if (w > MAX || h > MAX) {
-                                    if (w > h) { h = Math.round(h * MAX / w); w = MAX }
-                                    else { w = Math.round(w * MAX / h); h = MAX }
-                                  }
-                                  const canvas = document.createElement("canvas")
-                                  canvas.width = w
-                                  canvas.height = h
-                                  canvas.getContext("2d")!.drawImage(img, 0, 0, w, h)
-                                  const compressed = canvas.toDataURL("image/jpeg", 0.7)
-                                  setProductForm({ ...productForm, image: compressed })
-                                }
-                                img.src = reader.result as string
+                              // U-1: upload para o Storage e guarda SÓ a URL
+                              // (antes canvas.toDataURL → base64 em Product.image)
+                              const up = await uploadImageFile(file)
+                              if ("error" in up) {
+                                toast(up.error, "error")
+                                return
                               }
-                              reader.readAsDataURL(file)
+                              setProductForm({ ...productForm, image: up.url })
                             }}
                           />
                         </label>
