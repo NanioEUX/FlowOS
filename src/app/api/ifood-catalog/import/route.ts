@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { verifyAuth } from "@/lib/auth"
-import { supabase } from "@/lib/supabase"
+import { getSupabase, SupabaseConfigError } from "@/lib/supabase"
 import { getRequestId, logger } from "@/lib/logger"
+import sharp from "sharp"
+import { randomUUID } from "node:crypto"
+
+// S-1: mesmo pipeline do upload do cardápio — reencodar para WebP e cortar
+// decompression bomb antes de gravar no storage.
+const MAX_PIXELS = 25_000_000
+const MAX_WIDTH = 1200
+const WEBP_QUALITY = 80
 
 interface ImportOption {
   id: string
@@ -64,11 +72,24 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    if (!supabase) {
-      return NextResponse.json(
-        { error: "Supabase não configurado" },
-        { status: 500 }
-      )
+    // S-1: service role no servidor; sem a variável → 503 (fail-closed),
+    // nunca "seguir mesmo assim" com a anon key.
+    let supabase: ReturnType<typeof getSupabase>
+    try {
+      supabase = getSupabase()
+    } catch (err) {
+      if (err instanceof SupabaseConfigError) {
+        logger.error("ifood-catalog-import", "Supabase Storage não configurado (fail-closed)", {
+          requestId: getRequestId(req),
+          establishmentId: auth.establishmentId,
+          reason: err.message,
+        })
+        return NextResponse.json(
+          { error: "Serviço de upload indisponível" },
+          { status: 503 }
+        )
+      }
+      throw err
     }
 
     const results = {
@@ -99,11 +120,18 @@ export async function POST(req: NextRequest) {
           try {
             const imageBuffer = await downloadImage(item.imagePath)
             if (imageBuffer && imageBuffer.length > 0 && imageBuffer.length < 5 * 1024 * 1024) {
-              const fileName = `products/${auth.establishmentId}/${Date.now()}-${item.id.slice(0, 8)}.jpg`
+              // S-1: reencodar com sharp (como no upload do cardápio) em vez de
+              // gravar o buffer cru com contentType fixo — normaliza para WebP,
+              // redimensiona e aplica limitInputPixels.
+              const compressed = await sharp(imageBuffer, { limitInputPixels: MAX_PIXELS })
+                .resize({ width: MAX_WIDTH, withoutEnlargement: true })
+                .webp({ quality: WEBP_QUALITY })
+                .toBuffer()
+              const fileName = `products/${auth.establishmentId}/${randomUUID()}.webp`
               const { data: uploadData, error: uploadError } = await supabase.storage
                 .from("Imagens")
-                .upload(fileName, imageBuffer, {
-                  contentType: "image/jpeg",
+                .upload(fileName, compressed, {
+                  contentType: "image/webp",
                 })
 
               if (!uploadError && uploadData) {
@@ -113,12 +141,22 @@ export async function POST(req: NextRequest) {
                 imageUrl = urlData.publicUrl
                 results.imagesDownloaded++
               } else {
+                logger.error("ifood-catalog-import", "falha no upload da imagem do iFood", {
+                  requestId: getRequestId(req),
+                  establishmentId: auth.establishmentId,
+                  error: uploadError?.message,
+                })
                 results.imagesFailed++
               }
             } else {
               results.imagesFailed++
             }
-          } catch {
+          } catch (err: any) {
+            logger.error("ifood-catalog-import", "falha ao processar imagem do iFood", {
+              requestId: getRequestId(req),
+              establishmentId: auth.establishmentId,
+              error: err?.message,
+            })
             results.imagesFailed++
           }
         }
@@ -181,7 +219,14 @@ export async function POST(req: NextRequest) {
           }
         }
       } catch (error: any) {
-        results.errors.push(`Erro ao importar "${item.name}": ${error.message}`)
+        // Nunca devolver error.message ao cliente (regra global) — detalhe só
+        // no log, com requestId.
+        logger.error("ifood-catalog-import", "falha ao importar item do catálogo", {
+          requestId: getRequestId(req),
+          establishmentId: auth.establishmentId,
+          error: error?.message,
+        })
+        results.errors.push(`Erro ao importar "${item.name}"`)
       }
     }
 

@@ -23,9 +23,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Formato não suportado. Use JPG, PNG ou WebP" }, { status: 400 })
     }
 
-    const result = await compressAndUploadImage(file)
+    const result = await compressAndUploadImage(file, authUser.establishmentId, getRequestId(req))
     if (result.error) {
-      return NextResponse.json({ error: result.error }, { status: 400 })
+      // S-1: status vindo da lib (503 = service role ausente, fail-closed)
+      return NextResponse.json({ error: result.error }, { status: result.status ?? 400 })
     }
 
     return NextResponse.json({ url: result.url })
