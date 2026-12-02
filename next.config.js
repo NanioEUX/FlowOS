@@ -29,13 +29,26 @@ const nextConfig = {
   //  - worker: self/blob (service worker /sw.js).
   // Se houver script injetado via dashboard da Vercel, adicionar o domínio aqui.
   async headers() {
+    // SW-1: o host do Supabase Storage entra só no connect-src (fetch/XHR do
+    // browser). As imagens cross-origin não passam mais pelo Service Worker
+    // (public/sw.js), então o img-src continua como estava. Sem a variável,
+    // o connect-src fica exatamente como antes.
+    let connectSrc = "connect-src 'self' https://viacep.com.br"
+    if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
+      try {
+        connectSrc += ` ${new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).origin}`
+      } catch {
+        // env malformada: não adiciona nada (CSP não afrouxada)
+      }
+    }
+
     const csp = [
       "default-src 'self'",
       "script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https:",
       "font-src 'self' data:",
-      "connect-src 'self' https://viacep.com.br",
+      connectSrc,
       "frame-src 'self' https:",
       "frame-ancestors 'self'",
       "worker-src 'self' blob:",

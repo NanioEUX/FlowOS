@@ -84,6 +84,14 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url)
 
+  // SW-1: requisições cross-origin (ex.: imagens do Supabase Storage) passam
+  // direto para o navegador — sem respondWith. O fetch() feito DAQUI dentro é
+  // regido pelo connect-src do CSP (que não inclui o Storage) e falharia
+  // ("FetchEvent.respondWith received an error"), quebrando a imagem no
+  // cardápio. Direto, o navegador aplica o img-src ('self' data: blob: https:),
+  // que já permite o host do Storage. Same-origin segue o fluxo normal.
+  if (url.origin !== self.location.origin) return
+
   // APIs e assets Next: nunca cachear
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/_next/")) {
     event.respondWith(fetch(event.request))
